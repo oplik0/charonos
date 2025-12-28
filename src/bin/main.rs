@@ -10,7 +10,7 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Timer};
-use embassy_usb::class::cdc_acm::State;
+use embassy_usb::class::cdc_acm::State as CdcState;
 use esp_hal::gpio::{DriveMode, Level, Output, OutputConfig, Pull};
 use esp_hal::timer::timg::TimerGroup;
 use static_cell::StaticCell;
@@ -22,11 +22,12 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
-type Usb = esp_hal::otg_fs::Usb<'static>;
-type UsbDriver = esp_hal::otg_fs::asynch::Driver<'static>;
-type UsbDevice = embassy_usb::UsbDevice<'static, UsbDriver>;
-type UsbBuilder = embassy_usb::Builder<'static, UsbDriver>;
 type CdcAcmClass = embassy_usb::class::cdc_acm::CdcAcmClass<'static, UsbDriver>;
+type SmartCardClass = rugart::smartcard::SmartCardClass<'static, UsbDriver>;
+type Usb = esp_hal::otg_fs::Usb<'static>;
+type UsbBuilder = embassy_usb::Builder<'static, UsbDriver>;
+type UsbDevice = embassy_usb::UsbDevice<'static, UsbDriver>;
+type UsbDriver = esp_hal::otg_fs::asynch::Driver<'static>;
 
 #[allow(
     clippy::large_stack_frames,
@@ -50,13 +51,20 @@ async fn main(spawner: Spawner) {
 
     let mut usb_builder = usb_builder(Usb::new(p.USB0, p.GPIO20, p.GPIO19));
     let control_class = {
-        static STATE: StaticCell<State> = StaticCell::new();
-        let state = STATE.init(State::new());
+        static STATE: StaticCell<CdcState> = StaticCell::new();
+        let state = STATE.init(CdcState::new());
         CdcAcmClass::new(&mut usb_builder, state, 64)
+    };
+    let smartcard_class = {
+        use rugart::smartcard::SmartCardState;
+        static STATE: StaticCell<SmartCardState> = StaticCell::new();
+        let state = STATE.init(SmartCardState::new());
+        SmartCardClass::new(&mut usb_builder, state, 64)
     };
 
     spawner.spawn(usb_task(usb_builder.build())).unwrap();
-    spawner.spawn(log_via_usb(control_class)).unwrap();
+    spawner.spawn(send_logs_over_usb(control_class)).unwrap();
+    spawner.spawn(smartcard_task(smartcard_class)).unwrap();
 
     // Wait for the USB monitor to attach in the host
     Timer::after(Duration::from_millis(1500)).await;
@@ -65,8 +73,13 @@ async fn main(spawner: Spawner) {
 }
 
 #[embassy_executor::task]
-async fn log_via_usb(class: CdcAcmClass) {
-    embassy_usb_logger::with_class!(1024, log::LevelFilter::Info, class).await
+async fn send_logs_over_usb(class: CdcAcmClass) {
+    embassy_usb_logger::with_class!(1024, log::LevelFilter::Debug, class).await
+}
+
+#[embassy_executor::task]
+async fn smartcard_task(mut class: SmartCardClass) -> ! {
+    class.run().await
 }
 
 static HEARTBEAT_INTERVAL_MS: AtomicU32 = AtomicU32::new(500);
@@ -88,12 +101,14 @@ async fn heartbeat(mut led: Output<'static>) {
 }
 
 fn usb_builder(usb: Usb) -> UsbBuilder {
-    static USB_EP_OUT_BUFFER: StaticCell<[u8; 1024]> = StaticCell::new();
-    let usb_driver = UsbDriver::new(usb, USB_EP_OUT_BUFFER.init([0u8; 1024]), Default::default());
+    static USB_EP_OUT_BUFFER: StaticCell<[u8; 2048]> = StaticCell::new();
+    let usb_driver = UsbDriver::new(usb, USB_EP_OUT_BUFFER.init([0u8; 2048]), Default::default());
     let usb_config = {
-        let mut config = embassy_usb::Config::new(0xd00d, 0xfeed);
-        config.manufacturer = Some("CDC");
-        config.product = Some("Badge");
+        // Spoof Gemalto/Gemplus GemPC433 because libccid applies a whitelist
+        // instead of working off the USB descriptor...
+        let mut config = embassy_usb::Config::new(0x08e6, 0x4433);
+        config.manufacturer = Some("decentral.community");
+        config.product = Some("CDC Badge v1.0");
         config.max_power = 100;
         config.max_packet_size_0 = 64;
         config.device_class = 0xef;
