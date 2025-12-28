@@ -7,6 +7,7 @@
 )]
 #![deny(clippy::large_stack_frames)]
 
+use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Timer};
 use embassy_usb::class::cdc_acm::State;
@@ -60,6 +61,7 @@ async fn main(spawner: Spawner) {
     // Wait for the USB monitor to attach in the host
     Timer::after(Duration::from_millis(1500)).await;
     log::info!("Device initialized!");
+    HEARTBEAT_INTERVAL_MS.store(1000, Ordering::Relaxed);
 }
 
 #[embassy_executor::task]
@@ -67,13 +69,20 @@ async fn log_via_usb(class: CdcAcmClass) {
     embassy_usb_logger::with_class!(1024, log::LevelFilter::Info, class).await
 }
 
+static HEARTBEAT_INTERVAL_MS: AtomicU32 = AtomicU32::new(500);
+
 #[embassy_executor::task]
 async fn heartbeat(mut led: Output<'static>) {
     led.set_high();
     loop {
-        Timer::after(Duration::from_millis(800)).await;
+        let mut delay = HEARTBEAT_INTERVAL_MS.load(Ordering::Relaxed) as u64;
+        if delay <= 100 {
+            delay = 200;
+        }
+        let remain = 100;
+        Timer::after(Duration::from_millis(delay - remain)).await;
         led.toggle();
-        Timer::after(Duration::from_millis(200)).await;
+        Timer::after(Duration::from_millis(remain)).await;
         led.toggle();
     }
 }
