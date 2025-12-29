@@ -134,4 +134,9 @@ impl<'a> ResponseWriter<'a> {
 
 pub trait CardApp {
     fn handle(&self, apdu: CommandApdu<'_>, out: &mut [u8]) -> usize;
+
+    fn aid(&self) -> &'static [u8];
+
+    /// Called when the card is reset (power cycle, protocol reset, etc.)
+    fn on_reset(&self);
 }

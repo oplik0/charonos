@@ -35,6 +35,10 @@ impl<'a> Router<'a> {
                 self.selected = SelectedApp::Piv;
             }
             return n;
+        } else {
+            if self.selected == SelectedApp::None {
+                log::debug!("Unrecognized APDU with no app selected.");
+            }
         }
 
         match self.selected {
@@ -52,5 +56,10 @@ impl<'a> Router<'a> {
                 ResponseWriter::new(out).finish(StatusWord::WRONG_LENGTH)
             }
         }
+    }
+
+    pub fn reset(&mut self) {
+        self.selected = SelectedApp::None;
+        self.piv.on_reset();
     }
 }

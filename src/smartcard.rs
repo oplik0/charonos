@@ -229,6 +229,7 @@ impl<'d, D: Driver<'d>> SmartCardClass<'d, D> {
 
             PC_TO_RDR_ICC_POWER_ON => {
                 log::debug!("Handling IccPowerOn - returning ATR");
+                self.state.router.reset();
                 // Power on success - return ATR
                 let atr_len = PIV_ATR.len();
                 let header = CcidMessageHeader::new(
@@ -249,6 +250,7 @@ impl<'d, D: Driver<'d>> SmartCardClass<'d, D> {
 
             PC_TO_RDR_ICC_POWER_OFF => {
                 log::debug!("Handling IccPowerOff");
+                self.state.router.reset();
                 // Power off - card goes inactive but still present
                 let header = CcidMessageHeader::new(
                     RDR_TO_PC_SLOT_STATUS,
