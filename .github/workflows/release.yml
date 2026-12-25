@@ -1,0 +1,136 @@
+name: Charon
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CHARON_VERSION: 0.1.${{ github.run_number }}
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v32
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            app/src-tauri
+      - name: Crates and tools
+        run: |
+          nix develop -c cargo fmt --all --check
+          nix develop -c cargo clippy --locked --workspace --all-targets -- -D warnings
+          nix develop -c cargo test --locked --workspace
+      - name: Phone app
+        working-directory: app
+        run: |
+          nix develop ..#app -c pnpm install --frozen-lockfile
+          nix develop ..#app -c pnpm build
+          cd src-tauri
+          nix develop ../..#app -c cargo fmt --check
+          nix develop ../..#app -c cargo clippy --locked --all-targets -- -D warnings
+          nix develop ../..#app -c cargo test --locked
+
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v32
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: firmware
+      - name: Check and build the firmware
+        working-directory: firmware
+        run: |
+          nix develop .. -c cargo fmt --check
+          nix develop .. -c cargo clippy --locked --release --features debug-console -- -D warnings
+          nix develop .. -c cargo clippy --locked --release -- -D warnings
+          nix develop .. -c cargo build --locked --release
+          nix develop .. -c ./image.sh target/xtensa-esp32s3-none-elf/release/charon ../charon-firmware.bin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: firmware
+          path: charon-firmware.bin
+          if-no-files-found: error
+          retention-days: 7
+
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@v6
+      - uses: cachix/install-nix-action@v32
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+      - name: Build the unsigned APK
+        working-directory: app
+        run: |
+          nix develop ..#android -c pnpm install --frozen-lockfile
+          nix develop ..#android -c pnpm tauri android build --ci --apk --target aarch64 \
+            --config "{\"version\":\"$CHARON_VERSION\",\"bundle\":{\"android\":{\"versionCode\":$GITHUB_RUN_NUMBER}}}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unsigned
+          path: app/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: [checks, firmware, android]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    concurrency: charon-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: unsigned
+          path: unsigned
+      - uses: actions/download-artifact@v8
+        with:
+          name: firmware
+          path: signed
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager 'build-tools;36.0.0'
+      - name: Sign the APK with the pinned identity
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
+        run: bash .github/sign.sh
+      - name: Publish only the current main build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha) != "$GITHUB_SHA" ]]; then exit 0; fi
+          tag="v$CHARON_VERSION"
+          gh release create "$tag" --target "$GITHUB_SHA" --title "Charon $tag" --generate-notes --draft signed/*
+          gh release edit "$tag" --draft=false --latest
