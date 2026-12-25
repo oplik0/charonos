@@ -39,6 +39,8 @@
           pkgs.esptool
         ];
         CDC_BADGE_OS = "${cdc-badge-os}";
+        # For the C++ in tools/stock-oracle.
+        LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib ];
       };
 
       devShells.x86_64-linux.android = android;
