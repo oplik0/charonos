@@ -14,7 +14,11 @@ Firmware in Rust for the [CDC Badge](https://github.com/riatlabs/cdc-badge): an 
 Every build of `main` is a [release](https://github.com/oplik0/charonos/releases) with the firmware and the Android app.
 
 - **App:** add `https://github.com/oplik0/charonos` to Obtainium. While the repository is private, Obtainium needs a GitHub token with read access to it.
-- **Firmware:** put the badge into download mode as described below, then run `esptool --chip esp32s3 --after watchdog-reset write-flash 0x0 charon-firmware.bin`.
+- **Firmware:** put the badge into download mode with `charonctl run BOOTLOADER`, or by connecting GPIO0 to ground while you plug it in. Then flash it:
+
+  ```sh
+  esptool --chip esp32s3 --port /dev/serial/by-id/usb-Espressif* --after watchdog-reset write-flash 0x0 charon-firmware.bin
+  ```
 
 ## Build and flash
 
