@@ -13,8 +13,8 @@ use heapless::Vec;
 use trouble_host::prelude::*;
 
 use crate::{
-    BleStack, COMPANION_IDLE_LINK, CompanionReply, CompanionRequest, Event, IDLE_LINK, Node, Pairing, Side,
-    TICK, encode_advert, now, to_addr,
+    BadgeController, BleStack, COMPANION_IDLE_LINK, CompanionReply, CompanionRequest, Event, IDLE_LINK, Node,
+    Pairing, Side, TICK, encode_advert, now, to_addr,
 };
 
 /// Shared by every run of the radio: its values live in statics that can be
@@ -23,6 +23,17 @@ static SERVER: LazyLock<Server<'static>> = LazyLock::new(|| {
     let config = PeripheralConfig { name: "Badge", appearance: &appearance::UNKNOWN };
     Server::new_with_config(GapConfig::Peripheral(config)).expect("the GATT table has a fixed size")
 });
+
+/// A schedule has 300 KB. Storing it stops the radio for up to 50 ms at a time,
+/// and the short timeout that Linux chooses would end the link.
+const PHONE_LINK: RequestedConnParams = RequestedConnParams {
+    min_connection_interval: Duration::from_millis(15),
+    max_connection_interval: Duration::from_millis(30),
+    max_latency: 0,
+    min_event_length: Duration::from_millis(0),
+    max_event_length: Duration::from_millis(0),
+    supervision_timeout: Duration::from_secs(6),
+};
 
 #[gatt_server(mutex_type = CriticalSectionRawMutex)]
 struct Server {
@@ -61,7 +72,7 @@ struct Companion {
     tx: Vec<u8, MAX_FRAME>,
 }
 
-pub(crate) async fn run<C: Controller>(node: &Node, stack: &BleStack<'_, C>, accept: &impl Accept) {
+pub(crate) async fn run<C: BadgeController>(node: &Node, stack: &BleStack<'_, C>, accept: &impl Accept) {
     let server = SERVER.get();
     let mut peripheral = stack.peripheral();
     loop {
@@ -130,7 +141,7 @@ async fn send_companion_reply(
 }
 
 /// Runs one link until it closes. Dropping the connection disconnects it.
-async fn serve<C: Controller>(
+async fn serve<C: BadgeController>(
     node: &Node,
     stack: &BleStack<'_, C>,
     server: &Server<'_>,
@@ -143,6 +154,7 @@ async fn serve<C: Controller>(
     let mut idle_since = Instant::now();
     let mut phone_pairing_link = false;
     let mut phone_authorized = false;
+    let mut phone_tuned = false;
     let mut companion_rx = companion::Reassembler::new();
     while node.companion_replies.try_receive().is_ok() {}
 
@@ -297,6 +309,18 @@ async fn serve<C: Controller>(
                     phone_pairing_link = false;
                     node.with(|s| s.rx.on_encrypted(id, false, now(), &mut s.rx_out));
                 }
+                GattConnectionEvent::ConnectionParamsUpdated {
+                    conn_interval, supervision_timeout, ..
+                } => {
+                    log::info!(
+                        "[recv] every {} us, timeout {} ms",
+                        conn_interval.as_micros(),
+                        supervision_timeout.as_millis()
+                    );
+                }
+                GattConnectionEvent::DataLengthUpdated { max_tx_octets, max_rx_octets, .. } => {
+                    log::info!("[recv] packets of {max_tx_octets} out, {max_rx_octets} in");
+                }
                 GattConnectionEvent::RequestConnectionParams(req) => {
                     if let Err(e) = req.accept(None, stack).await {
                         log::warn!("[recv] parameters: {e:?}");
@@ -312,6 +336,16 @@ async fn serve<C: Controller>(
                 }
             }
             Either4::Fourth(()) => {}
+        }
+
+        if phone_authorized && !phone_tuned {
+            phone_tuned = true;
+            if let Err(e) = conn.raw().update_connection_params(stack, &PHONE_LINK).await {
+                log::warn!("[companion] parameters: {e:?}");
+            }
+            if let Err(e) = conn.raw().update_data_length(stack, 251, 2120).await {
+                log::warn!("[companion] data length: {e:?}");
+            }
         }
 
         let used = node.with(|s| {

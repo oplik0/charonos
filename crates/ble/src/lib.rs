@@ -17,6 +17,8 @@ use badge_proto::companion::ReplyStatus;
 use badge_proto::recv::{Incoming, Receiver};
 use badge_proto::send::Sender;
 use badge_proto::{Action, Actions, Addr, Name, Reason, frame};
+use bt_hci::cmd::le::{LeReadLocalSupportedFeatures, LeSetDataLength, LeSetScanEnable, LeSetScanParams};
+use bt_hci::controller::ControllerCmdSync;
 use bt_hci::param::{AddrKind, BdAddr};
 use embassy_futures::join::join3;
 use embassy_sync::blocking_mutex::Mutex;
@@ -501,15 +503,19 @@ fn encode_advert(name: &str, adv: &mut [u8; 31], scan: &mut [u8; 31]) -> (usize,
 /// Everything the driver asks of a controller.
 pub trait BadgeController:
     Controller
-    + bt_hci::controller::ControllerCmdSync<bt_hci::cmd::le::LeSetScanParams>
-    + bt_hci::controller::ControllerCmdSync<bt_hci::cmd::le::LeSetScanEnable>
+    + ControllerCmdSync<LeReadLocalSupportedFeatures>
+    + ControllerCmdSync<LeSetDataLength>
+    + ControllerCmdSync<LeSetScanEnable>
+    + ControllerCmdSync<LeSetScanParams>
 {
 }
 
 impl<C> BadgeController for C where
     C: Controller
-        + bt_hci::controller::ControllerCmdSync<bt_hci::cmd::le::LeSetScanParams>
-        + bt_hci::controller::ControllerCmdSync<bt_hci::cmd::le::LeSetScanEnable>
+        + ControllerCmdSync<LeReadLocalSupportedFeatures>
+        + ControllerCmdSync<LeSetDataLength>
+        + ControllerCmdSync<LeSetScanEnable>
+        + ControllerCmdSync<LeSetScanParams>
 {
 }
 
