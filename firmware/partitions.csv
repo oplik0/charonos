@@ -1,0 +1,11 @@
+# Two firmware slots, so that a bad update can fall back to the previous one.
+# Name,   Type, SubType,  Offset,   Size
+nvs,      data, nvs,      0x9000,   0x4000
+otadata,  data, ota,      0xd000,   0x2000
+phy_init, data, phy,      0xf000,   0x1000
+ota_0,    app,  ota_0,    0x10000,  0x500000
+ota_1,    app,  ota_1,    0x510000, 0x500000
+# Settings, cards, bonds and logs as a key-value store.
+store,    data, undefined,0xa10000, 0x100000
+# One packed schedule per slot.
+schedule, data, undefined,0xb10000, 0x200000

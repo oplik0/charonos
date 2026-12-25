@@ -1,6 +1,9 @@
 # will have compiled files and executables
 debug/
 target/
+app/node_modules/
+app/dist/
+app/src-tauri/gen/schemas/
 
 # Editor configuration
 .vscode/

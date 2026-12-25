@@ -1,0 +1,39 @@
+[package]
+name = "badge-net"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Fetches the time and schedules, over any socket"
+
+[dependencies]
+embedded-io-async = "0.7"
+httparse = { version = "1.10", default-features = false }
+
+# The published 0.19 accepts a server that never authenticated itself
+# (embedded-tls issue 215), and its verifiers do not check CA constraints.
+[dependencies.embedded-tls]
+git = "https://github.com/drogue-iot/embedded-tls"
+rev = "b976b3cc59d40db5e69205a442ea007335e4f48e"
+default-features = false
+features = ["key-share-p256", "log", "signature-p256", "signature-p384", "signature-rsa", "webpki"]
+
+[dependencies.embassy-crypto-rustcrypto]
+git = "https://github.com/embassy-rs/embassy"
+rev = "443643e3291cad2b46d536b708bc2fc8fe2b17ab"
+features = [
+    "embassy-crypto-aes128-gcm",
+    "embassy-crypto-hmac-sha256",
+    "embassy-crypto-p256-ecdh",
+    "embassy-crypto-p256-ecdsa",
+    "embassy-crypto-p384-ecdsa",
+    "embassy-crypto-sha256",
+    "embassy-crypto-sha384",
+    "embassy-crypto-sha512",
+]
+
+[dev-dependencies]
+badge-core.workspace = true
+embassy-crypto-rand = { git = "https://github.com/embassy-rs/embassy", rev = "443643e3291cad2b46d536b708bc2fc8fe2b17ab" }
+embedded-io-adapters = { version = "0.7", features = ["tokio-1"] }
+env_logger = "0.11"
+tokio = { version = "1", features = ["macros", "net", "rt"] }

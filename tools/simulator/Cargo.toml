@@ -1,0 +1,10 @@
+[package]
+name = "simulator"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+badge-ui = { path = "../../crates/ui", features = ["samples"] }
+png = "0.18"

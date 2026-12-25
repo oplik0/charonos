@@ -1,0 +1,12 @@
+[package]
+name = "stock-oracle"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Runs badge-proto against the C++ sources of cdc-badge-os"
+
+[dev-dependencies]
+badge-proto.workspace = true
+
+[build-dependencies]
+cc = "1"

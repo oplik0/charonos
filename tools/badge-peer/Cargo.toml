@@ -1,0 +1,18 @@
+[package]
+name = "badge-peer"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Makes this computer's Bluetooth adapter act as a badge"
+
+[dependencies]
+badge-ble.workspace = true
+badge-core.workspace = true
+bt-hci = "0.9"
+# No published version fits bt-hci 0.9, the one of trouble-host 0.7. This is the
+# commit tagged trouble-host-v0.7.0.
+bt-hci-linux = { git = "https://github.com/embassy-rs/trouble", rev = "e1aff18291e466474752a3beea75004325e6e0ad" }
+critical-section = { version = "1", features = ["std"] }
+embassy-time = { version = "0.5", features = ["std", "generic-queue-8"] }
+env_logger = "0.11"
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt", "time"] }

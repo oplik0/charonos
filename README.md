@@ -1,190 +1,118 @@
-# Rugart — PIV / CCID Smartcard backed by TROPIC01
+# Charon
 
-> **Origin story**
-> This project was born during **39C3** ([https://app.media.ccc.de/b/congress/2025](https://app.media.ccc.de/b/congress/2025)), at the **CDC**
-> ([https://decentral.community/39C3/](https://decentral.community/39C3/)), right on the verge of the **CDC-badge 1.0**
-> ([https://github.com/riatlabs/cdc-badge](https://github.com/riatlabs/cdc-badge)) and the **TROPIC01 secure element**.
->
-> Development stopped at the end of congress — what you see here is a snapshot of work-in-progress, not a finished product.
+Firmware in Rust for the [CDC Badge](https://github.com/riatlabs/cdc-badge): an ESP32-S3 with a 296×128 e-paper display, a keypad and a TROPIC01 secure element.
 
-## Overview
+- Your name, a clock and QR codes with your contact details
+- vCards and favourite talks over Bluetooth, to and from badges with the [stock firmware](https://github.com/krim404/cdc-badge-os)
+- The congress schedule from iCal, frab or pretalx, over USB or Wi-Fi, with stars, conflicts and alarms that follow a talk when it moves
+- A PIV smartcard for SSH and PKCS#11
 
-Rugart explores how to expose the **TROPIC01 secure element** as a
-**standards-compliant PIV smartcard** over **USB CCID**, usable with existing
-host middleware such as:
+[`Rust OS for the CDC Badge.md`](Rust%20OS%20for%20the%20CDC%20Badge.md) explains the design.
 
-* pcsc-lite
-* OpenSC
-* PKCS#11 tools
+## Install
 
-The goal is simple (the implementation less so):
+Every build of `main` is a [release](https://github.com/oplik0/charonos/releases) with the firmware and the Android app.
 
-> **Plug the device into an arbitrary machine and use TROPIC01 via standard
-> smartcard tooling — no custom host drivers.**
+- **App:** add `https://github.com/oplik0/charonos` to Obtainium. While the repository is private, Obtainium needs a GitHub token with read access to it.
+- **Firmware:** put the badge into download mode as described below, then run `esptool --chip esp32s3 --after watchdog-reset write-flash 0x0 charon-firmware.bin`.
 
-The current hardware platform is an **ESP32-S3–based board**, but this is
-incidental. The ESP32-S3 is merely a convenient USB-capable MCU acting as
-transport glue and policy engine.
+## Build and flash
 
-> **Ye be warned:**
-> You are stepping into a minefield of legacy, convoluted mindsets and their
-> ensuing protocols.
+With Nix, nothing else needs to be installed:
 
-This is not dissuasive — it’s explanatory. Smartcards, CCID, ISO 7816, PIV, and
-PKCS#11 are old, opinionated, and full of historical quirks. If something feels
-awkward, it probably is — and for a reason.
-
-## Hardware
-
-### Core component
-
-* **TROPIC01** [secure element](https://tropicsquare.github.io/libtropic/latest/)
-  Intended to perform all private-key operations. Keys never leave the SE.
-
-### Development carrier (current)
-
-* **CDC Badge**
-  [https://github.com/riatlabs/cdc-badge](https://github.com/riatlabs/cdc-badge)
-
-Chosen because ~~it provides native USB, existing CDC support, and an easy path to
-CCID experimentation~~ it was there. Nothing in the design fundamentally depends
-on this board or MCU.
-
-## Architecture (high level)
-
-* USB **composite device**
-  * CDC (logging / future REPL)
-  * CCID (smartcard interface)
-* CCID layer forwards APDUs verbatim
-* ISO 7816 APDU parser
-* **Smartcard router**
-  * Tracks app selection
-  * Handles reset semantics
-* **PIV application**
-  * Implements a `CardApp` trait
-  * Receives routed APDUs
-* (Planned) crypto backend via **TROPIC01**
-
-Transport, protocol, and crypto are intentionally kept separate.
-
-## Current Status
-
-* USB composite device works
-  * CDC logging works
-  * CCID enumerates correctly
-* CCID behavior
-  * Card is always present
-  * Card reset follows CCID power reset
-  * `XfrBlock` APDUs are forwarded to the smartcard controller
-* Smartcard controller
-  * Routes ISO 7816 APDUs to either “no app” or the PIV app
-* PIV application
-  * Implements SELECT handling and routing
-  * **Not yet detected by OpenSC’s `card-piv` driver**
-  * Debugging was ongoing when development stopped
-
-## Notes on compatibility (a.k.a. reality)
-
-* **CCID is not purely descriptor-based**
-  pcsc-lite / OpenSC maintain whitelists of known CCID readers. A “generic”
-  CCID device may be ignored.
-  → A known reader had to be spoofed to proceed.
-
-* **PIV is also behavior-matched**
-  OpenSC probes for known PIV app behaviors, not just the AID.
-  → The PIV app attempts to resemble a known implementation.
-
-* **Controlled hacks only**
-  To limit the blast radius:
-
-  * A minimal, local TLV implementation is used
-  * Only the subset required for PIV is supported
-  * Quirks are explicit and contained
-
-This is a pragmatic compromise to interoperate with existing middleware without
-patching hosts.
-
-## Development setup (illustrative)
-
-The following reflects one working setup and is **not normative**.
-
-### Toolchain
-
-* ESP Rust toolchain installed via `espup`
-  [https://github.com/esp-rs/espup](https://github.com/esp-rs/espup)
-* Installed inside an Ubuntu OCI container
-
-Example container invocation:
-
-```bash
-podman run --rm -p 2222:22 -it \
-  -v "$(pwd):/ws" \
-  -w /ws \
-  esp32-dev
+```sh
+cd firmware
+nix develop .. -c cargo build --release
+nix develop .. -c cargo run --release     # builds, then flashes the badge on USB
 ```
 
-(`esp32-dev` is a locally built image with the toolchain and an SSH server for
-remote development.)
+If the badge does not run Charon yet, connect GPIO0 to ground while you plug it in.
 
-### Build
+Charon has its own partition table. To go back, flash all three images of a stock release at the offsets it names. Do not expect either direction to keep your data.
 
-```bash
-cargo build --release
+`--features debug-console` adds commands that press keys and read the screen over USB. Do not wear such a build: anyone with a cable can use it.
+
+## Keys
+
+| Key | On the name and clock screens |
+| --- | --- |
+| 1, 2 | Name, clock |
+| 3, 9 | Schedule, my talks |
+| 4, 5, 6 | My card as QR code, send it, received cards |
+| 7, 8 | Alarms, settings |
+
+Everywhere, 2 and 8 move, YES opens and NO goes back. Hold 3 to see what the keys do on the current screen, and hold 0 for light and battery.
+
+## From a computer
+
+```sh
+nix develop -c cargo run --release -p charonctl -- time
+nix develop -c cargo run --release -p charonctl -- card me.vcf
+nix develop -c cargo run --release -p charonctl -- schedule https://example.org/schedule.ics
 ```
 
-### Flashing (ESP32-S3 specifics)
+`charonctl` without arguments lists the other commands. Only one program can use the serial port at a time.
 
-Manual **download mode** is required:
+The Wi-Fi password is stored readable in the badge's flash. Open networks and WPA2 with a password work, enterprise logins do not.
 
-1. Assert GPIO0 to GND
-2. Reset the board
-3. Release GPIO0
+## Smartcard
 
-Automatic RTS/CTS flashing is not implemented. A manual reset is also required
-after flashing to start the application.
+1. Settings → Security → PIN: choose 6 to 8 digits.
+2. Create a login key there. It comes with a self-signed certificate.
+3. Restart the badge. The card reader appears on USB only when there is a PIN.
 
-Practical workaround used during development:
+`libccid` knows readers by their USB ID, so add `0x303A`, `0x4001` and a name to the three lists in its `Info.plist`. Then OpenSC finds the card:
 
-```bash
-espflash flash \
-  --chip esp32s3 \
-  target/xtensa-esp32s3-none-elf/*/rugart \
-  --monitor ; tio /dev/ttyACM0
+```sh
+ssh-keygen -D /path/to/opensc-pkcs11.so       # prints the public key
+ssh -I /path/to/opensc-pkcs11.so host
 ```
 
-## Host-side debugging (examples)
+| Key | PIV slot | Asks |
+| --- | --- | --- |
+| Login | 9A | PIN once per connection |
+| Signing | 9C | PIN and a key press for each signature |
+| Mail | 9D | PIN once per connection |
 
-```bash
-pcsc_scan -t 1
-sudo pcscd -f -a -d
+What protects the keys, and what does not:
+
+- Keys lie in flash, encrypted under a secret that takes both the PIN and TROPIC01. After 8 wrong PINs the secret is gone, even if someone restores an old copy of the flash. Only erasing helps then.
+- They are not in the ECC slots of TROPIC01. Badges accept the pairing key that Tropic Square publishes, so those slots would sign for anyone who flashes other firmware.
+- A key is decrypted in the ESP32-S3 while it signs. Firmware that someone else has changed can read the PIN and the keys, and secure boot is off.
+
+Nobody has audited this. Use it for keys that you can replace.
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `firmware/` | Everything that runs only on the badge. A workspace of its own |
+| `crates/core` | Schedule, alarms, settings, time zones |
+| `crates/proto`, `crates/ble` | The badge transfer protocol, and Bluetooth around it |
+| `crates/net` | HTTPS and NTP |
+| `crates/piv` | PIN and smartcard |
+| `crates/ui` | Fonts and screens |
+| `tools/charonctl` | Sets up the badge over USB |
+| `tools/badge-peer` | A laptop that behaves like a badge |
+| `tools/simulator`, `tools/fontgen` | Draw the screens as images, convert the fonts |
+| `tools/stock-oracle` | Runs the C++ of the stock firmware against `crates/proto` |
+| `app/` | The [phone app](app/README.md), which sets up the badge over Bluetooth |
+
+Tests run on the computer:
+
+```sh
+nix develop -c cargo test --workspace
+UPDATE_SNAPSHOTS=1 nix develop -c cargo test -p badge-ui     # after changing a screen
 ```
 
-OpenSC probing:
+## Releases
 
-```bash
-OPENSC_DEBUG=9 \
-pkcs11-tool \
-  --module "$(nix eval p#opensc --raw)/lib/opensc-pkcs11.so" \
-  --list-mechanisms
-```
+[GitHub Actions](.github/workflows/release.yml) checks pull requests. On `main` it also publishes `v0.1.<run number>`, which is the version of the app and the firmware. The run number is the app's version code, so keep that counter when you change the workflow.
 
-## Closing note
+The `release` environment is limited to `main`. It holds the secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`, and the variable `ANDROID_SIGNING_CERT_SHA256`. Back up the key: Android accepts updates only from the same one.
 
-This repository captures a moment: a working CCID/PIV skeleton, sane internal
-architecture, and a clear path toward real crypto — paused at the end of congress.
+## Origin and licence
 
-If you pick it up: good luck, have fun, and may your status words always be correct.
+Charon began as a fork of [rugart](https://gitlab.com/roosemberth/rugart) by Roosembert Palacios, written at 39C3. The transfer protocol and parts of the schedule come from [cdc-badge-os](https://github.com/krim404/cdc-badge-os) and its [congress plugin](https://github.com/krim404/cdc-badge-plugins). The AGPL smartcard code of cdc-badge-os is not used.
 
-# License
-
-This program is free software: you can redistribute it and/or modify it under
-the terms of the GNU General Public License as published by the Free Software
-Foundation, either version 3 of the License, or (at your option) any later
-version.
-
-This program is distributed in the hope that it will be useful, but WITHOUT ANY
-WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
-PARTICULAR PURPOSE. See the GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License along with
-this program. If not, see <https://www.gnu.org/licenses/>.
+GPL-3.0-or-later. Source Sans is under the [SIL Open Font License](crates/ui/assets/OFL.txt). `firmware/vendor/radium` is MIT, with a one-line fix for Xtensa.

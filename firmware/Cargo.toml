@@ -1,0 +1,67 @@
+[package]
+name = "charon"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "GPL-3.0-or-later"
+description = "Rust OS for the CDC Badge"
+
+[lib]
+name = "charon"
+
+[[bin]]
+name = "charon"
+path = "src/bin/main.rs"
+test = false
+
+[features]
+# Key injection and screen dumps over USB, for testing without hands.
+debug-console = []
+
+[dependencies]
+badge-ble = { path = "../crates/ble" }
+badge-core = { path = "../crates/core" }
+badge-net = { path = "../crates/net" }
+badge-piv = { path = "../crates/piv" }
+badge-ui = { path = "../crates/ui" }
+bt-hci = "0.9"
+dummy-pin = "1"
+embassy-crypto = { git = "https://github.com/embassy-rs/embassy", rev = "443643e3291cad2b46d536b708bc2fc8fe2b17ab" }
+embassy-embedded-hal = "0.6"
+embassy-executor = "0.10"
+embassy-futures = "0.1"
+embassy-net = { version = "0.9", features = ["dhcpv4", "dns", "medium-ethernet", "proto-ipv4", "tcp", "udp"] }
+embassy-sync = "0.8"
+embassy-time = "0.5"
+embassy-usb = "0.7"
+embedded-hal = "1"
+embedded-hal-async = "1"
+embedded-storage-async = "0.4"
+esp-alloc = { version = "0.12", features = ["esp32s3"] }
+esp-bootloader-esp-idf = { version = "0.7", features = ["embedded-storage", "esp32s3", "unstable-hal"] }
+esp-hal = { version = "~1.3", features = ["esp32s3", "unstable", "log-04"] }
+esp-radio = { version = "=1.0.0-rc.0", features = ["ble", "esp-alloc", "esp32s3", "log-04", "unstable", "wifi"] }
+esp-rtos = { version = "0.5", features = ["embassy", "esp-alloc", "esp-radio", "esp32s3"] }
+heapless = "0.9"
+log = "0.4"
+sequential-storage = "8"
+static_cell = "2.1"
+tropic01 = "0.1.2"
+x25519-dalek = { version = "2", default-features = false, features = ["static_secrets"] }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
+
+# Published radium 0.7, pulled in by tropic01, believes that Xtensa has 64-bit
+# atomics. The copy differs in one line of its build script.
+[patch.crates-io]
+radium = { path = "vendor/radium" }
+
+[profile.dev]
+# Unoptimised code is too slow for the radio and for light sleep.
+opt-level = "s"
+
+[profile.release]
+codegen-units = 1
+debug = 2
+lto = "fat"
+opt-level = "s"
+overflow-checks = true
