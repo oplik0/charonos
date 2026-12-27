@@ -315,7 +315,9 @@ pub async fn ble_connect(
     address: String,
     name: Option<String>,
 ) -> Result<ConnectionSnapshot, String> {
-    state.ble.connect(app, address, name).await
+    let connection = state.ble.connect(app, address, name).await?;
+    *state.cached_schedule.lock().await = None;
+    Ok(connection)
 }
 
 #[tauri::command]
@@ -524,10 +526,11 @@ async fn upload_schedule_bytes(
     let parsed = schedule::parse_schedule(raw)?;
     let dropped = parsed.dropped;
     let blob = schedule::encode_schedule(&parsed);
+    let mut cached = state.cached_schedule.lock().await;
     let reply_bytes = state.ble.call(Some(&app), Some("Uploading schedule"), Op::PutSchedule, &blob).await?;
     let reply = ScheduleUploadReply::decode(&reply_bytes)
         .ok_or_else(|| "Malformed schedule upload reply".to_string())?;
-    *state.cached_schedule.lock().await = Some(parsed);
+    *cached = Some(parsed);
     Ok(ScheduleUploadResultDto {
         talk_count: reply.talk_count,
         dropped,
@@ -545,29 +548,61 @@ pub async fn load_badge_schedule(
     let settings_bytes = state.ble.call(None, None, Op::GetSettings, &[]).await?;
     let zone = Settings::try_decode(&settings_bytes).map(|s| s.zone).unwrap_or_default();
 
-    let mut schedule_opt =
-        if force_pull.unwrap_or(false) { None } else { state.cached_schedule.lock().await.clone() };
-
-    if schedule_opt.is_none() {
+    let mut cached = state.cached_schedule.lock().await;
+    if force_pull.unwrap_or(false) || cached.is_none() {
         let blob =
             state.ble.call(Some(&app), Some("Reading schedule from badge"), Op::GetSchedule, &[]).await?;
-        if !blob.is_empty() {
-            let decoded = schedule::decode_schedule(&blob)?;
-            *state.cached_schedule.lock().await = Some(decoded.clone());
-            schedule_opt = Some(decoded);
-        }
+        *cached = if blob.is_empty() { None } else { Some(schedule::decode_schedule(&blob)?) };
     }
 
-    let Some(sched) = schedule_opt else {
+    let Some(sched) = cached.as_ref() else {
         return Ok(None);
     };
 
-    let stars_bytes = state.ble.call(None, None, Op::GetStars, &[]).await?;
-    let favs = FavSet::from_blob(&stars_bytes).unwrap_or_default();
+    let favs = read_stars(&state).await?;
     let alarms_bytes = state.ble.call(None, None, Op::GetAlarms, &[]).await?;
     let alarms = AlarmService::from_blob(&alarms_bytes, zone).unwrap_or_else(|| AlarmService::new(zone));
 
-    Ok(Some(schedule::build_schedule_view(&sched, &favs, &alarms, zone)))
+    Ok(Some(schedule::build_schedule_view(sched, &favs, &alarms, zone)))
+}
+
+async fn read_stars(state: &AppState) -> Result<FavSet, String> {
+    let bytes = state.ble.call(None, None, Op::GetStars, &[]).await?;
+    FavSet::from_blob(&bytes).ok_or_else(|| "Badge returned unreadable stars".into())
+}
+
+#[tauri::command]
+pub async fn sync_my_schedule(
+    state: State<'_, AppState>,
+    keys: Vec<String>,
+    replace: bool,
+) -> Result<usize, String> {
+    // Serialize the read/modify/write with individual stars and timetable uploads.
+    let cached = state.cached_schedule.lock().await;
+    let sched = cached.as_ref().ok_or("Pull the badge schedule before importing favorites.")?;
+    let current = read_stars(&state).await?;
+    let next = schedule::import_stars(sched, &current, &keys, replace)?;
+    if next == current {
+        return Ok(next.keys().len());
+    }
+
+    // SetStarsBulk changes only stars. Match single-talk unstar semantics without
+    // resetting the alarm lead time on any talk that stays in the export.
+    let removed = if replace && current.keys().iter().any(|&key| !next.contains(key)) {
+        let bytes = state.ble.call(None, None, Op::GetAlarms, &[]).await?;
+        let alarms = AlarmService::from_blob(&bytes, Zone::Utc).ok_or("Badge returned unreadable alarms")?;
+        schedule::removed_talk_alarms(&alarms, &current, &next)
+    } else {
+        Vec::new()
+    };
+
+    state.ble.call(None, None, Op::SetStarsBulk, &next.to_blob()).await?;
+    for id in removed {
+        state.ble.call(None, None, Op::DeleteAlarm, &id.to_le_bytes()).await.map_err(|e| {
+            format!("Favorites replaced, but some old talk alarms may remain. Check Alarms: {e}")
+        })?;
+    }
+    Ok(next.keys().len())
 }
 
 #[tauri::command]
@@ -579,6 +614,7 @@ pub async fn set_talk_star(
 ) -> Result<(), String> {
     let key: u64 = event_key.parse().map_err(|_| "Invalid talk key".to_string())?;
     let req = SetStarReq { event_key: key, starred, lead_min };
+    let _guard = state.cached_schedule.lock().await;
     state.ble.call(None, None, Op::SetStar, &req.encode()).await?;
     Ok(())
 }

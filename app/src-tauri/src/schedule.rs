@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use badge_core::alarm::{AlarmService, Kind};
+use badge_core::consts::FAV_MAX;
 use badge_core::mine::favs::FavSet;
 use badge_core::schedule::feed::{Collector, Feed};
 use badge_core::schedule::ical::IcalEvent;
@@ -230,9 +231,84 @@ pub fn build_schedule_view(
     }
 }
 
+pub fn import_stars(
+    schedule: &Schedule,
+    current: &FavSet,
+    keys: &[String],
+    replace: bool,
+) -> Result<FavSet, String> {
+    if keys.is_empty() {
+        return Err("No matching talks to import.".into());
+    }
+    let mut next = if replace { FavSet::default() } else { current.clone() };
+    for key in keys {
+        let key = key.parse::<u64>().map_err(|_| "Invalid talk key")?;
+        if !schedule.events.iter().any(|e| e.key == key) {
+            return Err("The schedule changed. Pull it again before importing favorites.".into());
+        }
+        if !next.contains(key) && !next.insert(key) {
+            return Err(format!("The badge can hold at most {FAV_MAX} favorites. Nothing was changed."));
+        }
+    }
+    Ok(next)
+}
+
+pub fn removed_talk_alarms(alarms: &AlarmService, current: &FavSet, next: &FavSet) -> Vec<u32> {
+    alarms
+        .entries()
+        .iter()
+        .filter_map(|alarm| match alarm.kind {
+            Kind::Talk(t) if current.contains(t.key) && !next.contains(t.key) => Some(alarm.id),
+            _ => None,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_full_exports_replace_all_days_but_add_keeps_old_stars() {
+        let mut events = Collector::default();
+        for (uid, start) in [("old", 3600), ("kept", 7200), ("tomorrow", 90000)] {
+            events.add(IcalEvent { uid: uid.into(), start, end: start + 600, ..Default::default() });
+        }
+        let schedule = events.finish().unwrap();
+        let keys: Vec<_> = schedule.events.iter().map(|e| e.key.to_string()).collect();
+        let day_one = import_stars(&schedule, &FavSet::default(), &keys[..2], false).unwrap();
+        let full = [keys[1].clone(), keys[2].clone(), keys[1].clone()];
+        let added = import_stars(&schedule, &day_one, &full, false).unwrap();
+        assert!(schedule.events.iter().all(|e| added.contains(e.key)));
+        let replaced = import_stars(&schedule, &day_one, &full, true).unwrap();
+        assert!(!replaced.contains(schedule.events[0].key));
+        assert!(schedule.events[1..].iter().all(|e| replaced.contains(e.key)));
+        assert_eq!(import_stars(&schedule, &replaced, &full, true).unwrap(), replaced);
+
+        let mut alarms = AlarmService::new(Zone::Utc);
+        alarms.tick(Some(0));
+        alarms.add(8, 0, badge_core::alarm::Repeat::DAILY, "Wake up").unwrap();
+        alarms.set_talk(&schedule, 0, 5).unwrap();
+        alarms.set_talk(&schedule, 1, 15).unwrap();
+        let old_alarm = alarms.talk(schedule.events[0].key).unwrap();
+        assert_eq!(removed_talk_alarms(&alarms, &day_one, &replaced), [old_alarm.id]);
+        assert!(removed_talk_alarms(&alarms, &day_one, &added).is_empty());
+    }
+
+    #[test]
+    fn invalid_or_oversized_imports_do_not_produce_a_partial_set() {
+        let mut events = Collector::default();
+        for n in 0..=FAV_MAX {
+            events.add(IcalEvent { uid: n.to_string(), ..Default::default() });
+        }
+        let schedule = events.finish().unwrap();
+        let keys: Vec<_> = schedule.events.iter().map(|e| e.key.to_string()).collect();
+        let full = import_stars(&schedule, &FavSet::default(), &keys[..FAV_MAX], true).unwrap();
+        assert!(import_stars(&schedule, &full, &keys, false).is_err());
+        assert!(import_stars(&schedule, &full, &keys, true).is_err());
+        assert!(import_stars(&schedule, &full, &[], true).is_err());
+        assert!(import_stars(&schedule, &full, &[keys[0].clone(), "0".into()], true).is_err());
+    }
 
     #[test]
     fn parses_frab_and_builds_view() {

@@ -157,8 +157,7 @@ impl App {
     /// The code behind a number key. The first is the contact itself.
     pub(super) fn code(&self, number: u8) -> Option<Code> {
         let own = |label: &str, text: String| (!text.is_empty()).then(|| Code { label: label.into(), text });
-        let mut contact = Contact::parse(&self.card);
-        let mut take = |field: Field| core::mem::take(&mut contact[field]);
+        let take = |field: Field| core::mem::take(&mut Contact::parse(&self.card)[field]);
         match number {
             2 => own("Website", take(Field::Url)),
             3 => {

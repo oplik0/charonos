@@ -12,6 +12,7 @@ import { AlarmsTab } from "./components/AlarmsTab";
 import { BadgeTab } from "./components/BadgeTab";
 import { CardTab } from "./components/CardTab";
 import { ScheduleTab } from "./components/ScheduleTab";
+import type { FavoritesFile } from "./favorites";
 import { SettingsTab } from "./components/SettingsTab";
 
 type Tab = "badge" | "card" | "schedule" | "alarms" | "settings";
@@ -41,6 +42,7 @@ function PlutoRimIcon({ connected }: { connected: boolean }) {
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("badge");
+  const [favoritesFile, setFavoritesFile] = useState<FavoritesFile | null>(null);
   const [connection, setConnection] = useState<ConnectionSnapshot>({
     connected: false,
     address: null,
@@ -208,6 +210,8 @@ export default function App() {
 
         {tab === "schedule" && (
           <ScheduleTab
+            favoritesFile={favoritesFile}
+            onFavoritesFile={setFavoritesFile}
             connected={connection.connected}
             defaultSourceUrl={
               info?.sourceUrl ??

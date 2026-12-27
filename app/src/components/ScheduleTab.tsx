@@ -5,8 +5,12 @@ import {
   type ScheduleView,
   type TalkView,
 } from "../api";
+import type { FavoritesFile } from "../favorites";
+import { MyScheduleImport } from "./MyScheduleImport";
 
 interface Props {
+  favoritesFile: FavoritesFile | null;
+  onFavoritesFile: (file: FavoritesFile | null) => void;
   connected: boolean;
   defaultSourceUrl: string;
   defaultLeadMin: number;
@@ -17,16 +21,19 @@ interface Props {
 const LEAD_OPTIONS = [0, 5, 10, 15, 20, 30];
 
 export function ScheduleTab({
+  favoritesFile,
+  onFavoritesFile,
   connected,
   defaultSourceUrl,
   defaultLeadMin,
   notify,
   onChanged,
 }: Props) {
-  const [sub, setSub] = useState<"browse" | "import">("browse");
+  const [sub, setSub] = useState<"browse" | "mine" | "import">(
+    favoritesFile || !connected ? "mine" : "browse",
+  );
   const [schedule, setSchedule] = useState<ScheduleView | null>(null);
   const [dayIdx, setDayIdx] = useState(0);
-  const [mineOnly, setMineOnly] = useState(false);
   const [queryText, setQueryText] = useState("");
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -58,10 +65,9 @@ export function ScheduleTab({
   };
 
   useEffect(() => {
-    if (connected && sub === "browse") {
-      loadSchedule(false);
-    }
-  }, [connected, sub]);
+    if (connected) loadSchedule(false);
+    else setSchedule(null);
+  }, [connected]);
 
   const handleUploadUrl = async () => {
     if (!url.trim()) return;
@@ -115,20 +121,28 @@ export function ScheduleTab({
     }
   };
 
-  if (!connected) {
-    return (
-      <div className="notice">
-        Connect to your Charon badge in the <strong>Badge</strong> tab to import conference
-        schedules, browse talks, and sync stars & talk alarms.
-      </div>
-    );
-  }
+  const syncFavorites = async (keys: string[], replace: boolean) => {
+    setUploading(true);
+    try {
+      const total = await api.syncMySchedule(keys, replace);
+      onFavoritesFile(null);
+      setQueryText("");
+      notify(`My schedule synced · ${total} starred ${total === 1 ? "talk" : "talks"}`);
+    } catch (e) {
+      notify(String(e), true);
+    } finally {
+      await loadSchedule(false);
+      onChanged();
+      setUploading(false);
+    }
+  };
 
-  const activeDay = schedule?.days[dayIdx];
-  const visibleTalks = (activeDay?.talks ?? []).filter((t) => {
-    if (mineOnly && !t.starred && t.alarmLeadMin === null) return false;
-    const q = queryText.trim().toLowerCase();
-    if (!q) return true;
+  const mine = sub === "mine";
+  const talks = (mine
+    ? schedule?.days.flatMap((day) => day.talks.filter((talk) => talk.starred))
+    : schedule?.days[dayIdx]?.talks) ?? [];
+  const q = queryText.trim().toLowerCase();
+  const visibleTalks = !q ? talks : talks.filter((t) => {
     return (
       t.title.toLowerCase().includes(q) ||
       t.room.toLowerCase().includes(q) ||
@@ -140,15 +154,37 @@ export function ScheduleTab({
   return (
     <>
       <div className="segmented">
-        <button className={sub === "browse" ? "active" : ""} onClick={() => setSub("browse")}>
-          Browse{schedule ? ` (${schedule.totalTalks})` : ""}
+        <button className={sub === "browse" ? "active" : ""} disabled={!connected || uploading}
+          onClick={() => { setSub("browse"); setQueryText(""); }}>
+          Browse
         </button>
-        <button className={sub === "import" ? "active" : ""} onClick={() => setSub("import")}>
+        <button className={mine ? "active" : ""} disabled={uploading}
+          onClick={() => { setSub("mine"); setQueryText(""); }}>
+          My schedule
+        </button>
+        <button className={sub === "import" ? "active" : ""} disabled={!connected || uploading}
+          onClick={() => setSub("import")}>
           Import / Sync
         </button>
       </div>
 
-      {sub === "import" && (
+      {!connected && (
+        <div className="notice">
+          Connect in the <strong>Badge</strong> tab to see badge favorites or sync your file.
+        </div>
+      )}
+
+      {mine && (
+        <MyScheduleImport
+          file={favoritesFile}
+          onFile={onFavoritesFile}
+          schedule={connected ? schedule : null}
+          busy={loading || uploading}
+          onSync={syncFavorites}
+        />
+      )}
+
+      {connected && sub === "import" && (
         <section className="card">
           <h2 className="card-title">Load Conference Schedule</h2>
           <p className="muted" style={{ margin: 0 }}>
@@ -216,27 +252,23 @@ export function ScheduleTab({
         </section>
       )}
 
-      {sub === "browse" && (
+      {connected && sub !== "import" && (
         <section className="card">
           <div className="card-header">
             <div>
               <h2 className="card-title">
-                {schedule ? `Schedule ${schedule.year}` : "Badge Schedule"}
+                {mine ? "Badge favorites" : schedule ? `Schedule ${schedule.year}` : "Badge Schedule"}
               </h2>
               {schedule && (
                 <div className="muted" style={{ fontSize: 12 }}>
-                  {schedule.totalTalks} talks · {(schedule.blobBytes / 1024).toFixed(1)} KB
+                  {mine
+                    ? `${talks.length} starred ${talks.length === 1 ? "talk" : "talks"}`
+                    : `${schedule.totalTalks} talks · ${(schedule.blobBytes / 1024).toFixed(1)} KB`}
                 </div>
               )}
             </div>
             <div className="row">
-              <button
-                className={`small ${mineOnly ? "primary" : ""}`}
-                onClick={() => setMineOnly((v) => !v)}
-              >
-                {mineOnly ? "Starred ★" : "All"}
-              </button>
-              <button className="small" disabled={loading} onClick={() => loadSchedule(true)}>
+              <button className="small" disabled={loading || uploading} onClick={() => loadSchedule(true)}>
                 {loading ? "..." : "Pull"}
               </button>
             </div>
@@ -250,7 +282,7 @@ export function ScheduleTab({
             </div>
           ) : (
             <>
-              <div className="pill-scroll">
+              {!mine && <div className="pill-scroll">
                 {schedule.days.map((d) => (
                   <button
                     key={d.index}
@@ -260,7 +292,7 @@ export function ScheduleTab({
                     {d.label}
                   </button>
                 ))}
-              </div>
+              </div>}
 
               <input
                 type="search"
@@ -272,13 +304,18 @@ export function ScheduleTab({
               <div className="list">
                 {visibleTalks.length === 0 ? (
                   <p className="muted" style={{ margin: 0 }}>
-                    No talks match this filter.
+                    {mine && !talks.length
+                      ? "No favorites yet. Star talks in Browse or choose a JSON file above."
+                      : "No talks match this filter."}
                   </p>
                 ) : (
-                  visibleTalks.map((talk) => {
+                  visibleTalks.map((talk, index) => {
                     const open = expandedKey === talk.key;
                     return (
                       <div className="list-item" key={talk.key}>
+                        {mine && talk.dayLabel !== visibleTalks[index - 1]?.dayLabel && (
+                          <strong>{talk.dayLabel}</strong>
+                        )}
                         <div className="row-between">
                           <div
                             style={{ flex: 1, cursor: "pointer" }}
@@ -311,6 +348,7 @@ export function ScheduleTab({
                               )
                             }
                             aria-label="Toggle star"
+                            disabled={uploading || loading}
                           >
                             {talk.starred ? "★" : "☆"}
                           </button>
@@ -344,6 +382,7 @@ export function ScheduleTab({
                               </span>
                               <button
                                 className={`small ${talk.starred && talk.alarmLeadMin === null ? "primary" : ""}`}
+                                disabled={uploading || loading}
                                 onClick={() => updateStar(talk, true, null)}
                               >
                                 None
@@ -352,6 +391,7 @@ export function ScheduleTab({
                                 <button
                                   key={m}
                                   className={`small ${talk.alarmLeadMin === m ? "primary" : ""}`}
+                                  disabled={uploading || loading}
                                   onClick={() => updateStar(talk, true, m)}
                                 >
                                   {m === 0 ? "Start" : `${m}m`}

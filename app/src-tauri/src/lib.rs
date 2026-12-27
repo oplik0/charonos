@@ -42,6 +42,7 @@ pub fn run() {
             commands::upload_schedule_from_text,
             commands::load_badge_schedule,
             commands::set_talk_star,
+            commands::sync_my_schedule,
             commands::list_alarms,
             commands::add_alarm,
             commands::edit_alarm,

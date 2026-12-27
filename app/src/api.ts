@@ -210,6 +210,8 @@ export const api = {
     invoke<ScheduleView | null>("load_badge_schedule", { forcePull }),
   setTalkStar: (eventKey: string, starred: boolean, leadMin: number | null) =>
     invoke<void>("set_talk_star", { eventKey, starred, leadMin }),
+  syncMySchedule: (keys: string[], replace: boolean) =>
+    invoke<number>("sync_my_schedule", { keys, replace }),
 
   listAlarms: () => invoke<Alarm[]>("list_alarms"),
   addAlarm: (hour: number, minute: number, repeatMask: number, label: string) =>

@@ -1,5 +1,6 @@
 //! Turns the state of the app into one picture.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -8,13 +9,34 @@ use badge_ble::proto::vcard::{self, Contact, Field};
 use badge_core::alarm::Kind;
 use badge_core::schedule::model::Event;
 use badge_core::schedule::query;
-use badge_core::settings::CardFields;
+use badge_core::settings::{CardFields, IdleScreen};
 use badge_ui as ui;
 
 use super::cards::{self, short_url};
 use super::{ALARM_FLIP_S, App, Dialog, Screen, Share};
 use crate::board::charger::{self, Charge};
 use crate::{clock, radio};
+
+/// Keep the contact and the last alternate code separately so NO can restore
+/// the contact without encoding it again. Never cache help or toast overlays.
+#[derive(Default)]
+pub(super) struct QrCache {
+    card: Option<CachedCard>,
+    code: Option<CachedCode>,
+}
+
+struct CachedCard {
+    text: String,
+    fields: CardFields,
+    white_ground: bool,
+    image: Box<ui::Frame>,
+}
+
+struct CachedCode {
+    code: cards::Code,
+    white_ground: bool,
+    image: Box<ui::Frame>,
+}
 
 /// The name to list a card under.
 pub fn card_name(text: &str) -> String {
@@ -23,29 +45,26 @@ pub fn card_name(text: &str) -> String {
 }
 
 impl App {
-    pub(super) fn draw(&mut self) {
-        // Taken out so that the screens can borrow the rest of the app.
-        let mut frame = core::mem::take(&mut self.frame);
-        let codes = self.draw_screen(&mut frame);
+    pub(super) fn draw(&self, frame: &mut ui::Frame, qr: &mut QrCache) {
+        let codes = self.draw_screen(frame, qr);
         if self.help {
             let keys = self.keys();
             let keys: Vec<_> = keys.iter().map(|&(key, action)| ui::KeyBinding { key, action }).collect();
-            ui::key_help(&mut frame, &ui::KeyHelp { keys: &keys });
+            ui::key_help(frame, &ui::KeyHelp { keys: &keys });
         }
         if let Some((message, _)) = &self.toast
             && !self.help
         {
-            ui::toast(&mut frame, &ui::Toast { message });
+            ui::toast(frame, &ui::Toast { message });
         }
         // A QR code has to stay dark on white, so those screens do it themselves.
         if !self.settings.black_ground && !codes {
             frame.invert();
         }
-        self.frame = frame;
     }
 
     /// Returns whether the screen took care of the ground colour itself.
-    fn draw_screen(&self, frame: &mut ui::Frame) -> bool {
+    fn draw_screen(&self, frame: &mut ui::Frame, qr: &mut QrCache) -> bool {
         if self.ring.is_some() {
             self.draw_alarm(frame);
             return false;
@@ -66,7 +85,7 @@ impl App {
             return false;
         }
         match &self.screen {
-            Screen::Name => {
+            Screen::Home(IdleScreen::Name) => {
                 let contact = Contact::parse(&self.card);
                 let name = contact.label();
                 ui::worn_name(
@@ -78,35 +97,43 @@ impl App {
                     },
                 );
             }
-            Screen::Clock => self.draw_clock(frame),
+            Screen::Home(IdleScreen::Clock) => self.draw_clock(frame),
             Screen::Light => {
                 let charging = matches!(charger::power().charge, Charge::Charging);
                 let level = self.settings.light;
                 ui::light(frame, &ui::Light { level, battery: self.percent(), charging });
             }
-            Screen::Card { code: 0 } if !self.card.is_empty() => {
-                self.draw_card(frame, &self.card, self.settings.qr_fields);
+            Screen::Home(IdleScreen::Card) | Screen::Card { code: 0 } => {
+                let browsing = matches!(self.screen, Screen::Card { .. });
+                if self.card.is_empty() {
+                    let title = if browsing { "QR codes" } else { "My card" };
+                    ui::question(frame, &ui::Question { title, detail: "Load it over USB" });
+                    return false;
+                }
+                qr.draw_card(frame, &self.card, self.settings.qr_fields, !self.settings.black_ground);
+                if browsing {
+                    // Distinguish the code browser from the same contact at home.
+                    ui::Font::REGULAR_14
+                        .at(103, 79, 60)
+                        .ink(self.settings.black_ground)
+                        .draw(frame, "QR codes");
+                }
                 return true;
             }
             Screen::Card { code } => {
-                let white_ground = !self.settings.black_ground;
-                match self.code(*code) {
-                    Some(c) => ui::qr(frame, &ui::Qr { label: &c.label, payload: &c.text, white_ground }),
-                    None => {
-                        ui::received_cards(
-                            frame,
-                            &ui::ReceivedCards { names: &["Load it over USB"], selected: 1 },
-                        );
-                        return false;
-                    }
-                }
+                let Some(code) = self.code(*code) else {
+                    ui::question(frame, &ui::Question { title: "QR codes", detail: "Load it over USB" });
+                    return false;
+                };
+                qr.draw_code(frame, code, !self.settings.black_ground);
                 return true;
             }
             Screen::ReceivedCard { slot } => {
                 if let Some(card) = self.received().iter().find(|c| c.slot == *slot) {
-                    self.draw_card(frame, card.text, CardFields::ALL);
+                    qr.draw_card(frame, card.text, CardFields::ALL, !self.settings.black_ground);
+                    return true;
                 }
-                return true;
+                ui::question(frame, &ui::Question { title: "Card deleted", detail: "" });
             }
             Screen::Received { selected } => {
                 let names: Vec<_> = self.received().iter().map(|c| card_name(c.text)).collect();
@@ -207,20 +234,6 @@ impl App {
             room: room.map_or("", String::as_str),
             starred: self.stars.contains(event.key),
         }
-    }
-
-    fn draw_card(&self, frame: &mut ui::Frame, text: &str, fields: CardFields) {
-        let contact = Contact::parse(text);
-        let payload = cards::for_qr(text, fields);
-        ui::vcard(
-            frame,
-            &ui::VCard {
-                name: &card_name(text),
-                url: short_url(&contact[Field::Url]),
-                payload: &payload,
-                white_ground: !self.settings.black_ground,
-            },
-        );
     }
 
     fn draw_clock(&self, frame: &mut ui::Frame) {
@@ -341,7 +354,7 @@ impl App {
             (Some(Dialog::Running { sending: true }), _) => &[("NO", "Cancel")],
             (Some(Dialog::Card { asks: true, .. }), _) => &[("YES", "Allow"), ("NO", "Refuse")],
             (Some(_), _) => &[],
-            (None, Screen::Name | Screen::Clock) => &[
+            (None, Screen::Home(_)) => &[
                 ("1", "Name"),
                 ("2", "Clock"),
                 ("3", "Schedule"),
@@ -352,6 +365,8 @@ impl App {
                 ("8", "Settings"),
                 ("9", "My talks"),
                 ("hold 0", "Light"),
+                ("YES", "My card"),
+                ("NO", "Name"),
             ],
             (None, Screen::Light) => &[("4 6", "Darker, brighter"), ("NO", "Back")],
             (None, Screen::Card { .. }) => &[
@@ -379,5 +394,45 @@ impl App {
             (None, _) => &list,
         };
         specific.to_vec()
+    }
+}
+
+impl QrCache {
+    fn draw_card(&mut self, frame: &mut ui::Frame, text: &str, fields: CardFields, white_ground: bool) {
+        if let Some(c) = &self.card
+            && c.text == text
+            && c.fields == fields
+            && c.white_ground == white_ground
+        {
+            return frame.clone_from(&c.image);
+        }
+        let mut image = self.card.take().map(|c| c.image).unwrap_or_default();
+        let contact = Contact::parse(text);
+        let name = contact.label();
+        ui::vcard(
+            &mut image,
+            &ui::VCard {
+                name: if name.is_empty() { "No name" } else { &name },
+                url: short_url(&contact[Field::Url]),
+                payload: &cards::for_qr(text, fields),
+                white_ground,
+            },
+        );
+        frame.clone_from(&image);
+        self.card = Some(CachedCard { text: text.into(), fields, white_ground, image });
+    }
+
+    fn draw_code(&mut self, frame: &mut ui::Frame, code: cards::Code, white_ground: bool) {
+        if let Some(c) = &self.code
+            && c.code.text == code.text
+            && c.code.label == code.label
+            && c.white_ground == white_ground
+        {
+            return frame.clone_from(&c.image);
+        }
+        let mut image = self.code.take().map(|c| c.image).unwrap_or_default();
+        ui::qr(&mut image, &ui::Qr { label: &code.label, payload: &code.text, white_ground });
+        frame.clone_from(&image);
+        self.code = Some(CachedCode { code, white_ground, image });
     }
 }

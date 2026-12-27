@@ -50,8 +50,8 @@ enum Share {
 
 #[derive(Clone, PartialEq)]
 enum Screen {
-    Name,
-    Clock,
+    /// The idle face never changes the home shortcuts.
+    Home(IdleScreen),
     Light,
     /// 0 is the contact, the others are the codes behind the number keys.
     Card {
@@ -179,7 +179,6 @@ pub struct App {
     light_until: Option<Instant>,
     clock_saved: Instant,
 
-    frame: Box<Frame>,
     shown: Box<Frame>,
     dirty: bool,
     refresh: Refresh,
@@ -210,7 +209,7 @@ impl App {
             days: Vec::new(),
             changes: Vec::new(),
             card,
-            screen: Screen::Name,
+            screen: Screen::Home(settings.idle),
             back: Vec::new(),
             dialog: None,
             partner: String::new(),
@@ -224,14 +223,12 @@ impl App {
             last_key: Instant::now(),
             light_until: None,
             clock_saved: Instant::now(),
-            frame: Box::default(),
             shown: Box::default(),
             dirty: true,
             refresh: Refresh::Full,
         };
         this.alarms.configure(&this.settings, this.schedule.as_ref());
         this.update_days();
-        this.screen = this.idle_screen();
         this.load_bonds();
         this.load_phone_bonds();
         this.card_changed();
@@ -240,8 +237,10 @@ impl App {
     }
 
     pub async fn run(&mut self) -> ! {
+        let mut frame = Box::<Frame>::default();
+        let mut qr = view::QrCache::default();
         loop {
-            self.update().await;
+            self.update(&mut frame, &mut qr).await;
             let deadline = self.deadline();
             let quiet = select4(
                 net::NEWS.receive(),
@@ -252,10 +251,7 @@ impl App {
             let input =
                 select4(keypad::EVENTS.receive(), radio::NODE.event(), console::LINES.receive(), quiet);
             match input.await {
-                Either4::First(event) => {
-                    self.dirty = true;
-                    self.on_key(event).await;
-                }
+                Either4::First(event) => self.on_key(event).await,
                 Either4::Second(event) => {
                     self.dirty = true;
                     self.on_transfer(event).await;
@@ -269,7 +265,7 @@ impl App {
     }
 
     /// Brings everything that follows from time and state up to date.
-    async fn update(&mut self) {
+    async fn update(&mut self, frame: &mut Box<Frame>, qr: &mut view::QrCache) {
         let now = Instant::now();
         self.update_battery();
         self.update_alarm().await;
@@ -286,7 +282,10 @@ impl App {
             self.light_until = None;
             self.light.set(0);
         }
-        if self.is_idle() && self.sync.is_none() && self.screen != self.idle_screen() && self.dialog.is_none()
+        if self.is_idle()
+            && self.sync.is_none()
+            && self.screen != Screen::Home(self.settings.idle)
+            && self.dialog.is_none()
         {
             self.home();
         }
@@ -297,13 +296,13 @@ impl App {
         self.update_radio();
 
         // These move without anyone pressing a key.
-        self.dirty |= matches!(self.screen, Screen::Clock | Screen::Peers { .. });
+        self.dirty |= matches!(self.screen, Screen::Home(IdleScreen::Clock) | Screen::Peers { .. });
         self.dirty |= self.ring.is_some() || matches!(self.dialog, Some(Dialog::Running { .. }));
         if core::mem::take(&mut self.dirty) {
-            self.draw();
-            if self.frame.bytes() != self.shown.bytes() || self.refresh != Refresh::Partial {
-                panel::show(self.frame.bytes(), self.refresh).await;
-                core::mem::swap(&mut self.frame, &mut self.shown);
+            self.draw(frame, qr);
+            if frame.bytes() != self.shown.bytes() || self.refresh != Refresh::Partial {
+                panel::show(frame.bytes(), self.refresh).await;
+                core::mem::swap(frame, &mut self.shown);
                 self.refresh = Refresh::Partial;
             }
         }
@@ -341,7 +340,7 @@ impl App {
                     at(t);
                 }
             };
-            if self.screen == Screen::Clock {
+            if self.screen == Screen::Home(IdleScreen::Clock) {
                 wall((unix.div_euclid(60) + 1) * 60);
             }
             if let Some(t) = self.alarms.next_wake(unix) {
@@ -359,17 +358,9 @@ impl App {
         self.last_key.elapsed() >= self.idle_after()
     }
 
-    fn idle_screen(&self) -> Screen {
-        match self.settings.idle {
-            IdleScreen::Name => Screen::Name,
-            IdleScreen::Clock => Screen::Clock,
-            IdleScreen::Card => Screen::Card { code: 0 },
-        }
-    }
-
     fn home(&mut self) {
         self.back.clear();
-        self.go(self.idle_screen());
+        self.go(Screen::Home(self.settings.idle));
     }
 
     /// Replaces the current screen.
@@ -393,7 +384,7 @@ impl App {
     }
 
     fn close(&mut self) {
-        let screen = self.back.pop().unwrap_or_else(|| self.idle_screen());
+        let screen = self.back.pop().unwrap_or(Screen::Home(self.settings.idle));
         self.go(screen);
     }
 
@@ -463,7 +454,8 @@ impl App {
     fn update_radio(&mut self) {
         let on_card = matches!(
             self.screen,
-            Screen::Card { .. }
+            Screen::Home(IdleScreen::Card)
+                | Screen::Card { .. }
                 | Screen::Peers { .. }
                 | Screen::Received { .. }
                 | Screen::ReceivedCard { .. }
@@ -524,14 +516,18 @@ impl App {
     async fn on_key(&mut self, event: KeyEvent) {
         if self.ring.is_some() {
             if let KeyEvent::Down(key) = event {
+                self.dirty = true;
                 self.answer_alarm(key).await;
             }
             return;
         }
         self.wake();
         let key = match event {
-            KeyEvent::Hold(Key::Digit(3)) => return self.help = true,
-            KeyEvent::HoldEnd(Key::Digit(3)) => return self.help = false,
+            KeyEvent::Hold(Key::Digit(3)) | KeyEvent::HoldEnd(Key::Digit(3)) => {
+                self.help = matches!(event, KeyEvent::Hold(_));
+                self.dirty = true;
+                return;
+            }
             KeyEvent::Hold(Key::Digit(0)) if self.screen != Screen::Light => {
                 charger::measure_now();
                 return self.open(Screen::Light);
@@ -542,6 +538,8 @@ impl App {
             KeyEvent::Down(key) if !matches!(key, Key::Digit(0 | 3)) => key,
             _ => return,
         };
+        // A release following an action on key-down needs no second frame.
+        self.dirty = true;
         if self.dialog.is_some() {
             return self.on_dialog_key(key);
         }
@@ -550,7 +548,7 @@ impl App {
             return;
         }
         match self.screen.clone() {
-            Screen::Name | Screen::Clock => self.on_home_key(key),
+            Screen::Home(_) => self.on_home_key(key),
             Screen::Light => match key {
                 Key::Digit(2 | 6) => self.set_light(self.settings.light + 1).await,
                 Key::Digit(4 | 8) => self.set_light(self.settings.light.saturating_sub(1)).await,
@@ -598,8 +596,8 @@ impl App {
 
     fn on_home_key(&mut self, key: Key) {
         let screen = match key {
-            Key::Digit(1) => return self.go(Screen::Name),
-            Key::Digit(2) => return self.go(Screen::Clock),
+            Key::Digit(1) | Key::No => return self.go(Screen::Home(IdleScreen::Name)),
+            Key::Digit(2) => return self.go(Screen::Home(IdleScreen::Clock)),
             Key::Digit(3) => self.today(false),
             Key::Digit(4) | Key::Yes => Screen::Card { code: 0 },
             Key::Digit(5) => Screen::Peers { share: Share::Card, selected: 0 },

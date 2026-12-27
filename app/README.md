@@ -8,6 +8,7 @@ A Tauri v2 mobile & desktop companion app for Charon OS on the CDC Badge. It sha
 - **Own vCard 4.0 & Custom QR Codes (Keys 4–9)**: full 14-field editor + raw `.vcf` import/export validated by `badge-proto::vcard`, plus per-key QR slots 4–9.
 - **Received vCards**: pull received cards from the badge, search, export `.vcf` to phone contacts, add cards, or delete slots.
 - **Conference Schedules & Starred Talks**: fetch iCal / frab JSON / pretalx JSON from a URL or local file, pack it into Charon's compact binary `CHSC` format via `badge-core`, push over BLE with progress & change diff, browse by day with overlap warnings, and toggle stars & talk alarms.
+- **Schedule → My schedule**: view starred talks across all days, or open a Chaosflix JSON favorites export from 40C3 Schedule even while disconnected. To sync, load the conference timetable on the badge first. Review the matches, then **Add** to keep existing stars or **Replace** for a fresh full export. Replace removes omitted stars and their talk alarms, not the timetable. Unmatched talks are listed and skipped. New stars have no alarm; existing favorites keep theirs.
 - **Alarms**: list ordinary & talk alarms, add/edit/enable/disable/delete/clear alarms.
 - **Badge Settings**: frontlight, timeout, Bluetooth mode, talk alarm defaults, snooze, blink level, time zone, 12/24h, idle screen/timeout, black/white ground, QR vs Bluetooth card field visibility matrix, Wi-Fi credentials, and schedule source URL.
 

@@ -38,14 +38,16 @@ Charon has its own partition table. To go back, flash all three images of a stoc
 
 ## Keys
 
-| Key | On the name and clock screens |
+| Key | On any home screen (name, clock or card) |
 | --- | --- |
 | 1, 2 | Name, clock |
 | 3, 9 | Schedule, my talks |
 | 4, 5, 6 | My card as QR code, send it, received cards |
 | 7, 8 | Alarms, settings |
 
-Everywhere, 2 and 8 move, YES opens and NO goes back. Hold 3 to see what the keys do on the current screen, and hold 0 for light and battery.
+From home, NO shows your name. Press 4 or YES to browse QR codes, even when your card is already on the home screen. In the browser, 1 shows your contact, 2 your website, 3 Signal and 4–9 your saved codes. NO returns to the contact, then to the home screen you came from.
+
+In lists, 2 and 8 move, YES opens and NO goes back. Hold NO to return to your configured home screen, 3 for key help or 0 for light and battery.
 
 ## From a computer
 

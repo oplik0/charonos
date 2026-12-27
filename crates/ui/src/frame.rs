@@ -3,6 +3,7 @@ pub const HEIGHT: usize = 128;
 pub const STRIDE: usize = WIDTH / 8;
 
 /// The panel's native wire format. A set bit is white, MSB first, top to bottom.
+#[derive(Clone)]
 pub struct Frame([u8; STRIDE * HEIGHT]);
 
 impl Default for Frame {
