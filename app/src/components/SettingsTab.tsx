@@ -11,7 +11,7 @@ interface Props {
   onChanged: () => void;
 }
 
-const LIGHT_TIMES = [5, 10, 20, 30, 60, 300];
+const LIGHT_TIMES = [5, 10, 20, 30, 60, 300, 600, 1800, 3600, 7200];
 const IDLE_TIMES = [15, 30, 60, 120, 300, 600];
 const LEADS = [0, 5, 10, 15, 20, 30];
 const SNOOZES = [1, 3, 5, 10, 15];
